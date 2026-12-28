@@ -40,7 +40,7 @@ endif ()
 
 add_subdirectory(drivers)
 
-add_executable(${PROJECT_NAME} main.cpp lpa.cpp curl.cpp threadpool.cpp)
+add_executable(${PROJECT_NAME} main.cpp lpa.cpp curl.cpp security.cpp threadpool.cpp)
 target_link_libraries(${PROJECT_NAME} PRIVATE SDBusCpp::sdbus-c++ ${EUICC_TARGET} lpad-drivers ${CURL_LIBRARIES})
 target_include_directories(${PROJECT_NAME} PRIVATE ${EUICC_INCS} ${CMAKE_CURRENT_SOURCE_DIR}/include ${CURL_INCLUDE_DIRS})
 
@@ -49,4 +49,8 @@ if (BUILD_TESTING)
     add_executable(lpad-hex-test tests/hex_test.cpp)
     target_include_directories(lpad-hex-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME hex-to-bytes COMMAND lpad-hex-test)
+
+    add_executable(lpad-security-test tests/security_test.cpp security.cpp)
+    target_include_directories(lpad-security-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    add_test(NAME security COMMAND lpad-security-test)
 endif ()

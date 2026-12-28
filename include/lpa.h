@@ -22,12 +22,13 @@
 #include <string>
 #include <condition_variable>
 #include <functional>
-#include <map>
 #include <mutex>
 #include <optional>
 
 #include "driver_interface.h"
 #include "errors.h"
+#include "profile.h"
+#include "profile_cache.h"
 
 extern "C" {
 #include <euicc/euicc.h>
@@ -39,21 +40,6 @@ extern "C" {
 #include <euicc/es10c_ex.h>
 #include <euicc/es10c.h>
 }
-
-struct EuiccInfo
-{
-    std::string osVersion;
-    int availableMemory;
-};
-
-struct EuiccProfile
-{
-    std::string profileName;
-    std::string serviceProviderName;
-    std::string nickname;
-    std::string iccid;
-    bool enabled;
-};
 
 class LPA
 {
@@ -204,8 +190,8 @@ private:
 
     bool m_esimsCached = false;
     std::function<void(EuiccProfile)> m_profileChangedCallback;
-    // Map of ICCID to EuiccProfiles
-    std::map<std::string, EuiccProfile> m_profiles;
+    // ICCID -> EuiccProfile cache with non-inserting lookup
+    ProfileCache m_profiles;
     euicc_ctx* m_ctx;
     std::mutex m_mutex;
     std::shared_ptr<EuiccInterface> m_euiccInterface;

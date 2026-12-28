@@ -1,6 +1,8 @@
 #include <iostream>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <string_view>
 #include <curl/curl.h>
 
 struct http_trans_response_data {
@@ -50,8 +52,6 @@ int http_interface_transmit(struct euicc_ctx *ctx, const char *url, uint32_t *rc
     struct curl_slist *headers = NULL, *nheaders = NULL;
     long response_code;
 
-    std::cout << "HTTP Transmit to URL: " << url << std::endl;
-
     (*rx) = NULL;
     (*rcode) = 0;
 
@@ -63,8 +63,13 @@ int http_interface_transmit(struct euicc_ctx *ctx, const char *url, uint32_t *rc
     libcurl._curl_easy_setopt(curl, CURLOPT_URL, url);
     libcurl._curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, http_trans_write_callback);
     libcurl._curl_easy_setopt(curl, CURLOPT_WRITEDATA, (void *)&responseData);
-    libcurl._curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
-    libcurl._curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+
+    const char* insecure = std::getenv("LPAD_INSECURE_TLS");
+    bool disableTlsVerification = insecure != nullptr && std::string_view(insecure) == "1";
+    if (disableTlsVerification)
+        std::cerr << "WARNING: TLS verification disabled via LPAD_INSECURE_TLS=1" << std::endl;
+    libcurl._curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, disableTlsVerification ? 0L : 1L);
+    libcurl._curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, disableTlsVerification ? 0L : 2L);
     for (int i = 0; h[i] != NULL; i++) {
         nheaders = libcurl._curl_slist_append(headers, h[i]);
         if (nheaders == NULL) {

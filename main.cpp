@@ -34,6 +34,7 @@
 #ifdef LPAD_ENABLE_MBIM
 #include "drivers/mbim/mbim.h"
 #endif
+#include "security.h"
 #include "threadpool.h"
 
 SDBUSCPP_REGISTER_STRUCT(EuiccInfo, osVersion, availableMemory)
@@ -128,8 +129,9 @@ auto invoke(Ptr ptr, Func&& func)
                     call_func(sequence);
 
                 reply.send();
-            } catch (const std::exception& e) {
-                auto error = sdbus::Error{sdbus::Error::Name{"com.ubports.lpa.Error"}, e.what()};
+            } catch (const std::exception&) {
+                auto info = lpad::mapCurrentExceptionToDbus();
+                auto error = sdbus::Error{sdbus::Error::Name{info.name}, info.message};
                 call.createErrorReply(error).send();
                 return;
             }
@@ -140,43 +142,77 @@ auto invoke(Ptr ptr, Func&& func)
 auto installProfileHandler(LPA* lpa)
 {
     return [lpa](sdbus::MethodCall call) {
-        sdbus::ObjectPath path{"/com/ubports/lpa/install/" + std::to_string(global_counter++)};
-        auto object = sdbus::createObject(*getConnection(), path);
+        try {
+            std::string smdp, activationCode, confirmationCode;
+            call >> smdp >> activationCode >> confirmationCode;
 
-        object->addVTable(sdbus::InterfaceName{"com.ubports.lpa.Install"}, {
-            sdbus::MethodVTableItem{sdbus::MethodName{"ProfileInfo"}, sdbus::Signature{""}, {}, sdbus::Signature{"(ssssb)"}, {}, [lpa](sdbus::MethodCall call) {
-                auto reply = call.createReply();
-                reply << lpa->getPendingProfile().value();
-                reply.send();
-            }, {}},
-            sdbus::MethodVTableItem{sdbus::MethodName{"ConfirmInstall"}, sdbus::Signature{"b"}, {}, sdbus::Signature{""}, {}, [lpa](sdbus::MethodCall call) {
-                bool confirmed;
-                call >> confirmed;
+            lpad::ActivationCodeParts parts;
+            std::string effectiveSmdp = smdp;
+            std::string effectiveMatchingId = activationCode;
+            std::string effectiveConfirmation = confirmationCode;
 
-                lpa->confirmInstall(confirmed);
-
-                call.createReply().send();
-            }, {}}
-        });
-
-        std::string smdp, activationCode, confirmationCode;
-        call >> smdp >> activationCode >> confirmationCode;
-
-        g_threadPool->post([object = object.release(), path, smdp, activationCode, confirmationCode, lpa]() mutable {
-            try {
-                lpa->installProfile(smdp, activationCode, confirmationCode);
-            } catch (const LPAException& e) {
-                auto signal = g_object->createSignal(sdbus::InterfaceName{"com.ubports.lpa"}, sdbus::MethodName{"InstallError"});
-                signal << path << e.type_to_string() << e.what();
-                g_object->emitSignal(signal);
+            if (activationCode.starts_with("LPA:1$")) {
+                if (!lpad::parseActivationCode(activationCode, parts))
+                    throw std::invalid_argument("Invalid activation code");
+                effectiveSmdp = parts.smdp;
+                effectiveMatchingId = parts.matchingId;
+                if (effectiveConfirmation.empty())
+                    effectiveConfirmation = parts.confirmationCode;
+            } else if (!lpad::isValidSmdp(effectiveSmdp) ||
+                       !lpad::isValidMatchingId(effectiveMatchingId)) {
+                throw std::invalid_argument("Invalid SM-DP+ address or matching ID");
             }
+            if (!lpad::isValidConfirmationCode(effectiveConfirmation))
+                throw std::invalid_argument("Invalid confirmation code");
 
-            delete object;
-        });
+            sdbus::ObjectPath path{"/com/ubports/lpa/install/" + std::to_string(global_counter++)};
+            auto object = sdbus::createObject(*getConnection(), path);
 
-        auto reply = call.createReply();
-        reply << path;
-        reply.send();
+            object->addVTable(sdbus::InterfaceName{"com.ubports.lpa.Install"}, {
+                sdbus::MethodVTableItem{sdbus::MethodName{"ProfileInfo"}, sdbus::Signature{""}, {}, sdbus::Signature{"(ssssb)"}, {}, [lpa](sdbus::MethodCall call) {
+                    try {
+                        auto profile = lpa->getPendingProfile();
+                        if (!profile)
+                            throw LPAException(LPAException::ErrorType::BUSY, "No pending profile");
+                        auto reply = call.createReply();
+                        reply << *profile;
+                        reply.send();
+                    } catch (const std::exception&) {
+                        auto info = lpad::mapCurrentExceptionToDbus();
+                        call.createErrorReply(sdbus::Error{sdbus::Error::Name{info.name}, info.message}).send();
+                    }
+                }, {}},
+                sdbus::MethodVTableItem{sdbus::MethodName{"ConfirmInstall"}, sdbus::Signature{"b"}, {}, sdbus::Signature{""}, {}, [lpa](sdbus::MethodCall call) {
+                    bool confirmed;
+                    call >> confirmed;
+
+                    lpa->confirmInstall(confirmed);
+
+                    call.createReply().send();
+                }, {}}
+            });
+
+            g_threadPool->post([object = object.release(), path, effectiveSmdp, effectiveMatchingId, effectiveConfirmation, lpa]() mutable {
+                try {
+                    lpa->installProfile(effectiveSmdp, effectiveMatchingId, effectiveConfirmation);
+                } catch (const LPAException& e) {
+                    auto info = lpad::mapErrorTypeToDbus(e.type());
+                    auto signal = g_object->createSignal(sdbus::InterfaceName{"com.ubports.lpa"}, sdbus::MethodName{"InstallError"});
+                    signal << path << info.name << info.message;
+                    g_object->emitSignal(signal);
+                }
+
+                delete object;
+            });
+
+            auto reply = call.createReply();
+            reply << path;
+            reply.send();
+        } catch (const std::exception&) {
+            auto info = lpad::mapCurrentExceptionToDbus();
+            auto error = sdbus::Error{sdbus::Error::Name{info.name}, info.message};
+            call.createErrorReply(error).send();
+        }
     };
 }
 
@@ -253,6 +289,9 @@ int main(void)
         });
         modemObjects.push_back(std::move(object));
 
+        euiccObjects.resize(modem->euiccInterfaces().size() + 1);
+        lpaInstances.resize(modem->euiccInterfaces().size() + 1);
+
         modem->addEuiccInterfacesChangedCallbacks(
             [createEuiccInterface, &euiccObjects, &lpaInstances, path](auto euiccInterface) {
                 createEuiccInterface(path.c_str(), euiccInterface);
@@ -262,9 +301,6 @@ int main(void)
                 lpaInstances.erase(lpaInstances.begin() + slotId);
             }
         );
-
-        euiccObjects.resize(modem->euiccInterfaces().size() + 1);
-        lpaInstances.resize(modem->euiccInterfaces().size() + 1);
 
         for (const auto& euicc : modem->euiccInterfaces())
         {

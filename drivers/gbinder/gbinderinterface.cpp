@@ -99,7 +99,7 @@ GBinderLocalReply* radioResponseHandler(GBinderLocalObject *obj, GBinderRemoteRe
             g_lastIccIoResult.simResponse.len = strlen(hex);
             g_lastIccIoResult.simResponse.owns_buffer = TRUE;
             g_transmitResponseReady = true;
-            std::cout << "Received response for Radio::iccTransmitApduLogicalChannel, hex: " << g_lastIccIoResult.simResponse.data.str << std::endl;
+            std::cout << "Received response for Radio::iccTransmitApduLogicalChannel" << std::endl;
         } else {
             const icc_io_result *icc_io_res = gbinder_reader_read_hidl_struct(&reader, struct icc_io_result);
             g_lastIccIoResult.sw1 = icc_io_res->sw1;
@@ -108,7 +108,7 @@ GBinderLocalReply* radioResponseHandler(GBinderLocalObject *obj, GBinderRemoteRe
             g_lastIccIoResult.simResponse.len = icc_io_res->simResponse.len;
             g_lastIccIoResult.simResponse.owns_buffer = TRUE;
             g_transmitResponseReady = true;
-            std::cout << "Received response for IRadio::iccTransmitApduLogicalChannel, hex: " << g_lastIccIoResult.simResponse.data.str << std::endl;
+            std::cout << "Received response for IRadio::iccTransmitApduLogicalChannel" << std::endl;
         }
 
     } else if (code == HIDL_SERVICE_ICC_CLOSE_LOGICAL_CHANNEL_CALLBACK || code == AIDL_SERVICE_ICC_CLOSE_LOGICAL_CHANNEL_CALLBACK) {

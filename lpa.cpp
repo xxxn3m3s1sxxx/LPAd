@@ -16,10 +16,12 @@
  */
 
 #include <lpa.h>
+#include <cstdio>
 #include <cstring>
 #include <thread>
 #include <iostream>
 #include <errors.h>
+#include <security.h>
 #ifdef LPAD_ENABLE_GBINDER
 #include "drivers/gbinder/gbinder.hpp"
 #endif
@@ -85,8 +87,11 @@ LPA::LPA(std::shared_ptr<EuiccInterface> euiccInterface):
     m_ctx->userdata = m_euiccInterface.get();
     m_ctx->apdu.interface = apdu_interface;
     m_ctx->http.interface = http_interface;
-    m_ctx->apdu.log_fp = stdout;
-    m_ctx->http.log_fp = stdout;
+    // libeuicc logs raw APDUs and full SM-DP+ URLs to log_fp; keep them off
+    // unless explicitly enabled for development.
+    FILE* traceLog = lpad::traceLoggingEnabled() ? stdout : nullptr;
+    m_ctx->apdu.log_fp = traceLog;
+    m_ctx->http.log_fp = traceLog;
 }
 
 std::string LPA::getEid()
@@ -149,7 +154,8 @@ std::vector<EuiccProfile> LPA::getProfiles()
         profile.nickname = current->profileNickname ? current->profileNickname : "";
         profile.enabled = (current->profileState == ES10C_PROFILE_STATE_ENABLED);
 
-        m_profiles[profile.iccid] = profile;
+        if (lpad::isValidIccid(profile.iccid))
+            m_profiles.insert(profile);
     }
 
     es10c_profile_info_list_free_all(profile_list);
@@ -169,7 +175,10 @@ void LPA::enableProfile(const std::string& iccid)
 {
     EuiccLockGuard lock(m_ctx, std::ref(m_mutex));
 
-    if (m_profiles[iccid].enabled)
+    auto it = m_profiles.find(iccid);
+    if (it == m_profiles.end())
+        throw LPAException(LPAException::ErrorType::PROFILE_NOT_FOUND, "Profile not found");
+    if (it->second.enabled)
         return;
 
     if (m_euiccInterface->needsChannelDrop())
@@ -189,17 +198,20 @@ void LPA::enableProfile(const std::string& iccid)
 
     processNotifications();
 
-    m_profiles[iccid].enabled = true;
+    it->second.enabled = true;
 
     if (m_profileChangedCallback)
-        m_profileChangedCallback(m_profiles[iccid]);
+        m_profileChangedCallback(it->second);
 }
 
 void LPA::disableProfile(const std::string& iccid)
 {
     EuiccLockGuard lock(m_ctx, std::ref(m_mutex));
 
-    if (!m_profiles[iccid].enabled)
+    auto it = m_profiles.find(iccid);
+    if (it == m_profiles.end())
+        throw LPAException(LPAException::ErrorType::PROFILE_NOT_FOUND, "Profile not found");
+    if (!it->second.enabled)
         return;
 
     if (m_euiccInterface->needsChannelDrop())
@@ -219,10 +231,10 @@ void LPA::disableProfile(const std::string& iccid)
 
     processNotifications();
 
-    m_profiles[iccid].enabled = false;
+    it->second.enabled = false;
 
     if (m_profileChangedCallback)
-        m_profileChangedCallback(m_profiles[iccid]);
+        m_profileChangedCallback(it->second);
 }
 
 void LPA::installProfile(const std::string& smdp, const std::string& activationCode, const std::string& confirmationCode)
@@ -235,6 +247,10 @@ void LPA::installProfile(const std::string& smdp, const std::string& activationC
 
     EuiccLockGuard lock(m_ctx, std::ref(m_mutex));
 
+    if (!lpad::isValidSmdp(smdp) || !lpad::isValidMatchingId(activationCode) ||
+        !lpad::isValidConfirmationCode(confirmationCode))
+        throw LPAException(LPAException::ErrorType::INVALID_ARGUMENT, "Invalid installation parameters");
+
     m_ctx->http.server_address = smdp.c_str();
 
     ret = es10b_get_euicc_challenge_and_info(m_ctx);
@@ -245,7 +261,7 @@ void LPA::installProfile(const std::string& smdp, const std::string& activationC
     ES9pGuard guard(m_ctx);
     ret = es9p_initiate_authentication(m_ctx);
     if (ret != 0)
-        throw LPAException(LPAException::ErrorType::AUTHENTICATION_INIT_ERROR, std::string(m_ctx->http.status.message));
+        throw LPAException(LPAException::ErrorType::AUTHENTICATION_INIT_ERROR, "SM-DP+ authentication initialization failed");
 
     ES10bGuard es10bGuard(m_ctx);
     ret = es10b_authenticate_server(m_ctx, activationCode.c_str(), imei.c_str());
@@ -254,7 +270,7 @@ void LPA::installProfile(const std::string& smdp, const std::string& activationC
 
     ret = es9p_authenticate_client(m_ctx);
     if (ret != 0)
-        throw LPAException(LPAException::ErrorType::CLIENT_AUTH_ERROR, std::string(m_ctx->http.status.message));
+        throw LPAException(LPAException::ErrorType::CLIENT_AUTH_ERROR, "eUICC client authentication failed");
 
     if (m_ctx->http._internal.prepare_download_param->b64_profileMetadata)
     {
@@ -262,9 +278,11 @@ void LPA::installProfile(const std::string& smdp, const std::string& activationC
         std::unique_lock lock(m_pendingProfileMutex);
 
         es8p_metadata_parse(&metadata, m_ctx->http._internal.prepare_download_param->b64_profileMetadata);
-        profile.profileName = metadata->profileName;
-        profile.serviceProviderName = metadata->serviceProviderName;
-        profile.iccid = metadata->iccid;
+        profile.profileName = metadata->profileName ? metadata->profileName : "";
+        profile.serviceProviderName = metadata->serviceProviderName ? metadata->serviceProviderName : "";
+        profile.iccid = metadata->iccid ? metadata->iccid : "";
+        if (!lpad::isValidIccid(profile.iccid))
+            throw LPAException(LPAException::ErrorType::INVALID_ARGUMENT, "Invalid profile ICCID in metadata");
         profile.enabled = false;
         m_pendingProfile = profile;
 
@@ -293,9 +311,13 @@ void LPA::installProfile(const std::string& smdp, const std::string& activationC
 
     processNotifications();
 
-    std::cout << "Profile installed: " << profile.iccid << std::endl;
-
-    m_profiles[profile.iccid] = profile;
+    if (lpad::isValidIccid(profile.iccid)) {
+        m_profiles.insert(profile);
+        if (lpad::traceLoggingEnabled())
+            std::cout << "Profile installed: " << lpad::redactIccid(profile.iccid) << std::endl;
+    } else {
+        m_esimsCached = false;
+    }
 
     if (m_profileChangedCallback)
         m_profileChangedCallback(profile);
@@ -304,6 +326,9 @@ void LPA::installProfile(const std::string& smdp, const std::string& activationC
 void LPA::removeProfile(const std::string& iccid)
 {
     EuiccLockGuard lock(m_ctx, std::ref(m_mutex));
+
+    if (!lpad::isValidIccid(iccid))
+        throw LPAException(LPAException::ErrorType::INVALID_ARGUMENT, "Invalid ICCID");
 
     if (es10c_delete_profile(m_ctx, iccid.c_str()) != 0)
         throw LPAException(LPAException::ErrorType::PROFILE_DELETE_ERROR, "Failed to delete profile");

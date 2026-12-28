@@ -19,6 +19,7 @@
 #define ERRORS_H
 
 #include <stdexcept>
+#include <string>
 
 class LPAException : public std::runtime_error
 {
@@ -26,6 +27,8 @@ public:
     enum class ErrorType {
         ERROR,
         BUSY,
+        INVALID_ARGUMENT,
+        PROFILE_NOT_FOUND,
         EUICC_CHALLENGE_ERROR,
         AUTHENTICATION_INIT_ERROR,
         SERVER_AUTH_ERROR,
@@ -48,6 +51,10 @@ public:
         switch (m_type) {
             case ErrorType::BUSY:
                 return "Busy";
+            case ErrorType::INVALID_ARGUMENT:
+                return "InvalidArgument";
+            case ErrorType::PROFILE_NOT_FOUND:
+                return "ProfileNotFound";
             case ErrorType::EUICC_CHALLENGE_ERROR:
                 return "ChallengeError";
             case ErrorType::AUTHENTICATION_INIT_ERROR:
