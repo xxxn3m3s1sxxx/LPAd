@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  Polkit action template for LPAd.
+  LPAd does not enforce Polkit itself yet; downstream integration can check
+  org.ubports.lpa.manage before forwarding state-changing D-Bus calls.
+-->
+<policyconfig>
+  <vendor>LPAd</vendor>
+  <vendor_url>https://github.com/muhammad23012009/LPAd</vendor_url>
+
+  <action id="org.ubports.lpa.manage">
+    <description>Manage eSIM profiles</description>
+    <message>Authentication is required to manage eSIM profiles</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.owner">unix-user:euicc</annotate>
+  </action>
+</policyconfig>

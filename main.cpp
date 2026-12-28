@@ -20,6 +20,7 @@
 #include <iostream>
 #include <string>
 #include <mutex>
+#include <atomic>
 #include <memory>
 
 #include <lpa.h>
@@ -42,7 +43,7 @@ SDBUSCPP_REGISTER_STRUCT(EuiccProfile, profileName, serviceProviderName, nicknam
 SDBUSCPP_REGISTER_STRUCT(PhysicalSlot, slotId, type)
 SDBUSCPP_REGISTER_STRUCT(LogicalSlot, slotId, physicalSlotId)
 
-static int global_counter = 0;
+static std::atomic<uint64_t> global_counter{0};
 
 static DriverInterface* g_driver;
 static std::unique_ptr<ThreadPool> g_threadPool;
@@ -223,6 +224,7 @@ int main(void)
     std::vector<std::unique_ptr<sdbus::IObject>> modemObjects;
     std::vector<std::unique_ptr<sdbus::IObject>> euiccObjects;
     std::vector<std::unique_ptr<LPA>> lpaInstances;
+    std::mutex euiccStateMutex;
 
 #ifdef LPAD_ENABLE_GBINDER
     if (!g_driver && GBinderDriver::usable())
@@ -247,7 +249,7 @@ int main(void)
     auto connection = getConnection();
     g_threadPool = std::make_unique<ThreadPool>(4);
 
-    auto createEuiccInterface = [&euiccObjects, &lpaInstances](const std::string& modemPath, std::shared_ptr<EuiccInterface> euiccInterface)
+    auto createEuiccInterface = [&euiccObjects, &lpaInstances, &euiccStateMutex](const std::string& modemPath, std::shared_ptr<EuiccInterface> euiccInterface)
     {
         sdbus::ObjectPath euiccPath{modemPath + "/slot" + std::to_string(euiccInterface->slotId())};
         auto object = sdbus::createObject(*getConnection(), euiccPath);
@@ -264,14 +266,18 @@ int main(void)
             sdbus::MethodVTableItem{sdbus::MethodName{"RemoveProfile"}, sdbus::Signature{"s"}, {}, sdbus::Signature{""}, {}, invoke(lpa.get(), &LPA::removeProfile), {}},
         });
 
-        if (euiccInterface->slotId() >= euiccObjects.capacity())
+        std::lock_guard<std::mutex> lock(euiccStateMutex);
+        const int slotId = euiccInterface->slotId();
+        if (slotId < 0)
+            return;
+        if (static_cast<size_t>(slotId) >= euiccObjects.size())
         {
-            euiccObjects.resize(euiccInterface->slotId() + 1);
-            lpaInstances.resize(euiccInterface->slotId() + 1);
+            euiccObjects.resize(static_cast<size_t>(slotId) + 1);
+            lpaInstances.resize(static_cast<size_t>(slotId) + 1);
         }
 
-        euiccObjects[euiccInterface->slotId()] = std::move(object);
-        lpaInstances[euiccInterface->slotId()] = std::move(lpa);
+        euiccObjects[static_cast<size_t>(slotId)] = std::move(object);
+        lpaInstances[static_cast<size_t>(slotId)] = std::move(lpa);
     };
 
     for (const auto& modem : g_driver->getModems())
@@ -289,16 +295,19 @@ int main(void)
         });
         modemObjects.push_back(std::move(object));
 
-        euiccObjects.resize(modem->euiccInterfaces().size() + 1);
-        lpaInstances.resize(modem->euiccInterfaces().size() + 1);
-
         modem->addEuiccInterfacesChangedCallbacks(
-            [createEuiccInterface, &euiccObjects, &lpaInstances, path](auto euiccInterface) {
+            [createEuiccInterface, path](auto euiccInterface) {
                 createEuiccInterface(path.c_str(), euiccInterface);
             },
-            [&euiccObjects, &lpaInstances, path](int slotId) {
-                euiccObjects.erase(euiccObjects.begin() + slotId);
-                lpaInstances.erase(lpaInstances.begin() + slotId);
+            [&euiccObjects, &lpaInstances, &euiccStateMutex, path](int slotId) {
+                std::lock_guard<std::mutex> lock(euiccStateMutex);
+                if (slotId < 0)
+                    return;
+                const auto index = static_cast<size_t>(slotId);
+                if (index >= euiccObjects.size() || index >= lpaInstances.size())
+                    return;
+                euiccObjects.erase(euiccObjects.begin() + static_cast<std::ptrdiff_t>(index));
+                lpaInstances.erase(lpaInstances.begin() + static_cast<std::ptrdiff_t>(index));
             }
         );
 

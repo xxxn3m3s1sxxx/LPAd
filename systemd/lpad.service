@@ -1,0 +1,41 @@
+[Unit]
+Description=LPAd eUICC/eSIM LPA D-Bus service
+Documentation=https://github.com/muhammad23012009/LPAd
+After=dbus.socket
+
+[Service]
+Type=dbus
+BusName=com.ubports.lpa
+ExecStart=/usr/bin/LPAd
+User=euicc
+Group=euicc
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectProc=invisible
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectClock=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+PrivateDevices=true
+DevicePolicy=closed
+IPAddressDeny=any
+IPAddressAllow=localhost
+# SM-DP+ HTTPS access is required for profile download; keep network enabled
+# but restrict to the service's own address families where supported.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

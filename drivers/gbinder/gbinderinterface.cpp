@@ -23,6 +23,7 @@
 #include <format>
 #include <future>
 #include <iostream>
+#include <mutex>
 
 extern "C" {
 #define restrict
@@ -52,6 +53,11 @@ static bool g_refreshReceived = false;
 static bool g_cardStatusReady = false;
 static bool g_cardStatusReceived = false;
 static GMainLoop *g_binderLoop = nullptr;
+
+// Serializes gbinder radio transactions across eUICC slots. The globals above
+// are shared state; callbacks run on the same thread as the active transaction's
+// g_main_loop_run(), so the mutex must be recursive.
+static std::recursive_mutex g_radioMutex;
 
 GBinderLocalReply* radioResponseHandler(GBinderLocalObject *obj, GBinderRemoteRequest *req, guint code,
                                                           guint flags, int *status, void *user_data)
@@ -195,6 +201,7 @@ GBinderInterface::GBinderInterface(std::shared_ptr<GBinderServiceManager> sm, GM
 
 void GBinderInterface::setupRefresh()
 {
+    std::lock_guard<std::recursive_mutex> lock(g_radioMutex);
     g_refreshReceived = false;
     g_cardStatusReady = false;
     g_cardStatusReceived = false;
@@ -202,6 +209,7 @@ void GBinderInterface::setupRefresh()
 
 void GBinderInterface::waitForRefresh()
 {
+    std::lock_guard<std::recursive_mutex> lock(g_radioMutex);
     std::cout << "Waiting for SIM refresh indication..." << std::endl;
 
     while (!g_refreshReceived) {
@@ -236,9 +244,9 @@ void GBinderInterface::disconnect()
 
 int GBinderInterface::logicalChannelOpen(Uint8Ptr data)
 {
-    g_channelClosed = false;
-
     auto future = std::async(std::launch::async, [this, data = std::move(data)]() -> int {
+        std::lock_guard<std::recursive_mutex> lock(g_radioMutex);
+        g_channelClosed = false;
         GContextAcquire contextAcquire(m_loop);
 
         std::string simIface = m_aidl ? AIDL_SIM_IFACE : HIDL_SERVICE_IFACE;
@@ -321,14 +329,16 @@ int GBinderInterface::logicalChannelOpen(Uint8Ptr data)
 
 void GBinderInterface::logicalChannelClose(int channel)
 {
-    if (g_channelId < 0) {
-        std::cerr << "No logical channel to close." << std::endl;
-        return;
-    }
-
+    (void)channel;
     auto future = std::async(std::launch::async, [this]() {
+        std::lock_guard<std::recursive_mutex> lock(g_radioMutex);
+        if (g_channelId < 0) {
+            std::cerr << "No logical channel to close." << std::endl;
+            return;
+        }
         GContextAcquire contextAcquire(m_loop);
 
+        g_channelClosed = false;
         auto request = gbinder_client_new_request(m_client);
         GBinderWriter writer;
         gbinder_local_request_init_writer(request, &writer);
@@ -350,9 +360,9 @@ void GBinderInterface::logicalChannelClose(int channel)
 
 GBinderInterface::Uint8Ptr GBinderInterface::transmit(Uint8Ptr command)
 {
-    g_transmitResponseReady = false;
-
     auto future = std::async(std::launch::async, [this, command = std::move(command)]() -> Uint8Ptr {
+        std::lock_guard<std::recursive_mutex> lock(g_radioMutex);
+        g_transmitResponseReady = false;
         GContextAcquire contextAcquire(m_loop);
 
         auto request = gbinder_client_new_request(m_client);

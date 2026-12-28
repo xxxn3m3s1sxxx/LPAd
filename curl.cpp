@@ -63,6 +63,8 @@ int http_interface_transmit(struct euicc_ctx *ctx, const char *url, uint32_t *rc
     libcurl._curl_easy_setopt(curl, CURLOPT_URL, url);
     libcurl._curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, http_trans_write_callback);
     libcurl._curl_easy_setopt(curl, CURLOPT_WRITEDATA, (void *)&responseData);
+    libcurl._curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 30L);
+    libcurl._curl_easy_setopt(curl, CURLOPT_TIMEOUT, 120L);
 
     const char* insecure = std::getenv("LPAD_INSECURE_TLS");
     bool disableTlsVerification = insecure != nullptr && std::string_view(insecure) == "1";

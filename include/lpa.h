@@ -68,22 +68,23 @@ public:
     void removeProfile(const std::string& iccid);
 
     std::optional<EuiccProfile> getPendingProfile() const {
+        std::lock_guard<std::mutex> lock(m_pendingProfileMutex);
         return m_pendingProfile;
     }
 
     bool pendingConfirmation() const {
+        std::lock_guard<std::mutex> lock(m_pendingProfileMutex);
         return m_pendingProfile.has_value();
     }
 
     void confirmInstall(bool confirm)
     {
-        m_pendingProfile.reset();
-        m_pendingConfirmation = confirm;
-
         {
-            std::unique_lock lock(m_pendingProfileMutex);
-            m_pendingProfileCv.notify_one();
+            std::lock_guard<std::mutex> lock(m_pendingProfileMutex);
+            m_pendingConfirmation = confirm;
+            m_pendingProfile.reset();
         }
+        m_pendingProfileCv.notify_one();
     }
 
     void addProfileChangedCallback(std::function<void(EuiccProfile)> callback) {
@@ -185,7 +186,7 @@ private:
     // Pending profile stored during profile install for confirmation
     std::optional<EuiccProfile> m_pendingProfile;
     std::condition_variable m_pendingProfileCv;
-    std::mutex m_pendingProfileMutex;
+    mutable std::mutex m_pendingProfileMutex;
     bool m_pendingConfirmation = false;
 
     bool m_esimsCached = false;

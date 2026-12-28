@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=com.ubports.lpa
+Exec=/usr/bin/LPAd
+User=euicc
+SystemdService=lpad.service
